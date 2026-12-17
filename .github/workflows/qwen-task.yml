@@ -1,0 +1,45 @@
+name: Qwen Amplifier Task
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Task for Qwen3 4B
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: qwen-amplifier-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  qwen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Ollama and start server
+        shell: bash
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/ollama.log
+          exit 1
+      - name: Pull Qwen3 4B
+        run: ollama pull qwen3:4b
+      - name: Run task
+        env:
+          QWEN_TASK: ${{ inputs.task }}
+        run: python worker/run_task.py
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen-result
+          path: output/result.json
+          if-no-files-found: warn
+          retention-days: 7
