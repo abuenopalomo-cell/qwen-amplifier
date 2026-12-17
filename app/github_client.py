@@ -1,35 +1,56 @@
-import httpx
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
 from .config import GITHUB_API, GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_WORKFLOW
 
-class GitHubError(RuntimeError): pass
+class GitHubError(RuntimeError):
+    pass
 
 class GitHubClient:
     def __init__(self):
-        self.headers = {"Accept":"application/vnd.github+json","Authorization":f"Bearer {GITHUB_TOKEN}","X-GitHub-Api-Version":"2022-11-28"}
+        self.headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Qwen-Amplifier-Gateway",
+        }
 
-    async def dispatch(self, task: str):
-        url=f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/workflows/{GITHUB_WORKFLOW}/dispatches"
-        async with httpx.AsyncClient(timeout=30) as c:
-            r=await c.post(url,headers=self.headers,json={"ref":GITHUB_REF,"inputs":{"task":task}})
-        if r.status_code != 204: raise GitHubError(f"GitHub dispatch failed ({r.status_code}): {r.text[:400]}")
+    def _request(self, method, url, payload=None, timeout=60):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers=self.headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                raw = response.read()
+                return response.status, json.loads(raw.decode()) if raw else None
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            raise GitHubError(f"GitHub API error ({exc.code}): {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise GitHubError(f"GitHub connection error: {exc}") from exc
 
-    async def latest_runs(self, limit=15):
-        url=f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/workflows/{GITHUB_WORKFLOW}/runs"
-        async with httpx.AsyncClient(timeout=30) as c: r=await c.get(url,headers=self.headers,params={"per_page":limit})
-        if r.status_code != 200: raise GitHubError(f"Could not list runs ({r.status_code}): {r.text[:400]}")
-        return r.json().get("workflow_runs",[])
+    def dispatch(self, task):
+        url = f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/workflows/{GITHUB_WORKFLOW}/dispatches"
+        self._request("POST", url, {"ref": GITHUB_REF, "inputs": {"task": task}})
 
-    async def get_run(self, run_id):
-        async with httpx.AsyncClient(timeout=30) as c: r=await c.get(f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/runs/{run_id}",headers=self.headers)
-        if r.status_code != 200: raise GitHubError(f"Could not read run ({r.status_code})")
-        return r.json()
+    def latest_runs(self, limit=15):
+        url = f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/workflows/{GITHUB_WORKFLOW}/runs?per_page={limit}"
+        _, data = self._request("GET", url)
+        return (data or {}).get("workflow_runs", [])
 
-    async def artifacts(self, run_id):
-        async with httpx.AsyncClient(timeout=30) as c: r=await c.get(f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/runs/{run_id}/artifacts",headers=self.headers)
-        if r.status_code != 200: raise GitHubError(f"Could not list artifacts ({r.status_code})")
-        return r.json().get("artifacts",[])
+    def get_run(self, run_id):
+        _, data = self._request("GET", f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/runs/{run_id}")
+        return data
 
-    async def download_artifact_zip(self, artifact_id):
-        async with httpx.AsyncClient(timeout=60,follow_redirects=True) as c: r=await c.get(f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/artifacts/{artifact_id}/zip",headers=self.headers)
-        if r.status_code != 200: raise GitHubError(f"Could not download artifact ({r.status_code})")
-        return r.content
+    def artifacts(self, run_id):
+        _, data = self._request("GET", f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/runs/{run_id}/artifacts")
+        return (data or {}).get("artifacts", [])
+
+    def download_artifact_zip(self, artifact_id):
+        url = f"{GITHUB_API}/repos/{GITHUB_REPOSITORY}/actions/artifacts/{artifact_id}/zip"
+        request = urllib.request.Request(url, headers=self.headers)
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                return response.read()
+        except Exception as exc:
+            raise GitHubError(f"Artifact download failed: {exc}") from exc
