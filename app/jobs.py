@@ -1,0 +1,37 @@
+import io, json, zipfile, asyncio
+from .github_client import GitHubClient
+from .config import MAX_TASK_CHARS
+
+async def submit_task(task: str):
+    task=(task or "").strip()
+    if not task: raise ValueError("Task cannot be empty.")
+    if len(task)>MAX_TASK_CHARS: raise ValueError(f"Task exceeds {MAX_TASK_CHARS} characters.")
+    gh=GitHubClient()
+    before=await gh.latest_runs(20)
+    old={x["id"] for x in before}
+    await gh.dispatch(task)
+    run=None
+    for _ in range(10):
+        await asyncio.sleep(2)
+        candidates=[x for x in await gh.latest_runs(20) if x["id"] not in old and x.get("event")=="workflow_dispatch"]
+        if candidates: run=candidates[0]; break
+    if not run:
+        return {"status":"dispatched","run_id":None,"message":"Workflow dispatched. Run ID not visible yet; check GitHub Actions."}
+    return {"run_id":run["id"],"status":run["status"],"conclusion":run.get("conclusion"),"html_url":run.get("html_url"),"created_at":run.get("created_at")}
+
+async def task_status(run_id: int):
+    r=await GitHubClient().get_run(run_id)
+    return {"run_id":run_id,"status":r.get("status"),"conclusion":r.get("conclusion"),"html_url":r.get("html_url"),"updated_at":r.get("updated_at")}
+
+async def task_result(run_id: int):
+    gh=GitHubClient(); run=await gh.get_run(run_id)
+    if run.get("status")!="completed": return {"ready":False,"status":run.get("status")}
+    arts=await gh.artifacts(run_id)
+    art=next((a for a in arts if a.get("name")=="qwen-result" and not a.get("expired")),None)
+    if not art: return {"ready":False,"error":"No qwen-result artifact found.","conclusion":run.get("conclusion")}
+    raw=await gh.download_artifact_zip(art["id"])
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        name=next((n for n in z.namelist() if n.endswith("result.json")),None)
+        if not name: return {"ready":False,"error":"result.json missing from artifact"}
+        data=json.loads(z.read(name).decode("utf-8"))
+    return {"ready":True,"conclusion":run.get("conclusion"),"result":data}
