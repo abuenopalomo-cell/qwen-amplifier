@@ -33,7 +33,7 @@ def call_tool(name, args):
     raise ValueError("Unknown tool: " + name)
 
 def send(message):
-    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\\n")
+    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 def handle(msg):
